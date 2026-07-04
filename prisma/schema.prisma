@@ -107,3 +107,18 @@ model Acknowledgement {
   referenceNo      String?        // optional reference number
   issuedAt         DateTime       @default(now())
 }
+
+const acknowledgement = await prisma.acknowledgement.upsert({
+  where: { serviceRequestId: id },
+  update: {
+    fileName: req.file.originalname,
+    filePath: req.file.path,
+    referenceNo: referenceNo || null,
+  },
+  create: {
+    serviceRequestId: id,
+    fileName: req.file.originalname,
+    filePath: req.file.path,
+    referenceNo: referenceNo || null,
+  },
+});

@@ -85,14 +85,20 @@ router.post("/:id/acknowledgement", authenticate, requireStaff, upload.single("f
 
     const { referenceNo } = req.body;
 
-    const acknowledgement = await prisma.acknowledgement.create({
-      data: {
-        serviceRequestId: id,
-        fileName: req.file.originalname,
-        filePath: req.file.path,
-        referenceNo: referenceNo || null,
-      },
-    });
+    const acknowledgement = await prisma.acknowledgement.upsert({
+  where: { serviceRequestId: id },
+  update: {
+    fileName: req.file.originalname,
+    filePath: req.file.path,
+    referenceNo: referenceNo || null,
+  },
+  create: {
+    serviceRequestId: id,
+    fileName: req.file.originalname,
+    filePath: req.file.path,
+    referenceNo: referenceNo || null,
+  },
+});
 
     await prisma.serviceRequest.update({
       where: { id },
