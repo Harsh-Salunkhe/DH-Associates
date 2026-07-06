@@ -129,6 +129,24 @@ router.get("/", authenticate, requireAdmin, async (req: AuthRequest, res) => {
   }
 });
 
+// Client: get MY OWN service requests
+router.get("/mine", authenticate, async (req: AuthRequest, res) => {
+  try {
+    const requests = await prisma.serviceRequest.findMany({
+      where: { clientId: req.user!.userId },
+      include: {
+        documents: true,
+        acknowledgement: true,
+      },
+      orderBy: { createdAt: "desc" },
+    });
+    return res.status(200).json(requests);
+  } catch (error) {
+    console.error("List my requests error:", error);
+    return res.status(500).json({ error: "Something went wrong" });
+  }
+});
+
 // Admin: view one request with its client and documents
 router.get("/:id", authenticate, requireAdmin, async (req: AuthRequest, res) => {
   try {
