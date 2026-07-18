@@ -121,6 +121,30 @@ router.patch("/:id", authenticate, requireAdmin, async (req: AuthRequest, res) =
   }
 });
 
+router.patch("/:id/reactivate", authenticate, requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const id = req.params.id as string;
+
+    const existing = await prisma.employeeProfile.findUnique({ where: { id } });
+    if (!existing) {
+      return res.status(404).json({ error: "Employee not found" });
+    }
+
+    const reactivated = await prisma.employeeProfile.update({
+      where: { id },
+      data: { status: "ACTIVE" },
+      include: {
+        user: { select: { id: true, email: true, name: true, role: true } },
+      },
+    });
+
+    return res.status(200).json(reactivated);
+  } catch (error) {
+    console.error("Reactivate employee error:", error);
+    return res.status(500).json({ error: "Something went wrong" });
+  }
+});
+
 router.patch("/:id/deactivate", authenticate, requireAdmin, async (req: AuthRequest, res) => {
   try {
     const id = req.params.id as string;
