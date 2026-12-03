@@ -36,13 +36,13 @@ model EmployeeProfile {
   userId String @unique
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  phone       String?
-  designation String?
-  department  String?
-  joiningDate DateTime?
-  status      EmployeeStatus @default(ACTIVE)
-
-  clients ClientProfile[]
+  phone           String?
+  designation     String?
+  department      String?
+  joiningDate     DateTime?
+  status          EmployeeStatus     @default(ACTIVE)
+  handledRequests ServiceRequest[]
+  assignments     ClientAssignment[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -54,15 +54,14 @@ enum EmployeeStatus {
 }
 
 model ClientProfile {
-  id                 String           @id @default(cuid())
-  userId             String           @unique
-  user               User             @relation(fields: [userId], references: [id], onDelete: Cascade)
-  companyName        String?
-  phone              String?
-  assignedEmployeeId String?
-  assignedEmployee   EmployeeProfile? @relation(fields: [assignedEmployeeId], references: [id])
-  createdAt          DateTime         @default(now())
-  updatedAt          DateTime         @updatedAt
+  id          String             @id @default(cuid())
+  userId      String             @unique
+  user        User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  companyName String?
+  phone       String?
+  assignments ClientAssignment[]
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
 }
 
 enum RequestStatus {
@@ -77,16 +76,17 @@ model ServiceRequest {
   clientId String
   client   User   @relation(fields: [clientId], references: [id], onDelete: Cascade)
 
-  actName String? // e.g. "ESI Registration" — optional for now
-  title   String // short label for the request
-  notes   String? // client's description of what they need
-  status  RequestStatus @default(PENDING)
+  serviceId String
+  service   Service       @relation(fields: [serviceId], references: [id])
+  notes     String? // client's description of what they need
+  status    RequestStatus @default(PENDING)
 
   documents       Document[]
   acknowledgement Acknowledgement?
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  handledById     String?
+  handledBy       EmployeeProfile? @relation(fields: [handledById], references: [id])
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
 }
 
 model Document {
@@ -109,4 +109,32 @@ model Acknowledgement {
   filePath    String // where it's stored on disk
   referenceNo String? // optional reference number
   issuedAt    DateTime @default(now())
+}
+
+model Act {
+  id       String    @id @default(cuid())
+  name     String    @unique
+  isActive Boolean   @default(true)
+  services Service[]
+}
+
+model Service {
+  id       String           @id @default(cuid())
+  name     String
+  actId    String
+  act      Act              @relation(fields: [actId], references: [id])
+  isActive Boolean          @default(true)
+  requests ServiceRequest[]
+
+  @@unique([actId, name])
+}
+
+model ClientAssignment {
+  clientId   String
+  client     ClientProfile   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  employeeId String
+  employee   EmployeeProfile @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  assignedAt DateTime        @default(now())
+
+  @@id([clientId, employeeId])
 }
