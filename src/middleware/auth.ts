@@ -1,8 +1,10 @@
 import { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
+import prisma from "../lib/prisma";
 
 export interface AuthRequest extends Request {
   user?: { userId: string; role: string };
+  employeeProfileId?: string;
 }
 
 export function authenticate(req: AuthRequest, res: Response, next: NextFunction) {
@@ -33,9 +35,45 @@ export function requireAdmin(req: AuthRequest, res: Response, next: NextFunction
   next();
 }
 
-export function requireStaff(req: AuthRequest, res: Response, next: NextFunction) {
-  if (req.user?.role !== "ADMIN" && req.user?.role !== "EMPLOYEE") {
-    return res.status(403).json({ error: "Staff access required" });
+export function requireClient(req: AuthRequest, res: Response, next: NextFunction) {
+  if (req.user?.role !== "CLIENT") {
+    return res.status(403).json({ error: "Client access required" });
   }
   next();
+}
+
+async function findActiveEmployee(userId: string) {
+  const profile = await prisma.employeeProfile.findUnique({
+    where: { userId },
+    select: { id: true, status: true },
+  });
+  if (!profile || profile.status === "INACTIVE") return null;
+  return profile;
+}
+
+export async function requireEmployee(req: AuthRequest, res: Response, next: NextFunction) {
+  if (req.user?.role !== "EMPLOYEE") {
+    return res.status(403).json({ error: "Employee access required" });
+  }
+  const profile = await findActiveEmployee(req.user.userId);
+  if (!profile) {
+    return res.status(403).json({ error: "Your account has been deactivated" });
+  }
+  req.employeeProfileId = profile.id;
+  next();
+}
+
+export async function requireStaff(req: AuthRequest, res: Response, next: NextFunction) {
+  if (req.user?.role === "ADMIN") {
+    return next();
+  }
+  if (req.user?.role === "EMPLOYEE") {
+    const profile = await findActiveEmployee(req.user.userId);
+    if (!profile) {
+      return res.status(403).json({ error: "Your account has been deactivated" });
+    }
+    req.employeeProfileId = profile.id;
+    return next();
+  }
+  return res.status(403).json({ error: "Staff access required" });
 }

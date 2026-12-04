@@ -8,13 +8,11 @@ router.get("/", authenticate, requireAdmin, async (req: AuthRequest, res) => {
   try {
     const employees = await prisma.employeeProfile.findMany({
       include: {
-        user: {
-          select: { id: true, email: true, name: true, role: true, createdAt: true },
-        },
+        user: { select: { id: true, email: true, name: true, role: true, createdAt: true } },
+        _count: { select: { assignments: true, handledRequests: true } },
       },
       orderBy: { createdAt: "desc" },
     });
-
     return res.status(200).json(employees);
   } catch (error) {
     console.error("List employees error:", error);
@@ -77,8 +75,26 @@ router.get("/:id", authenticate, requireAdmin, async (req: AuthRequest, res) => 
     const employee = await prisma.employeeProfile.findUnique({
       where: { id },
       include: {
-        user: {
-          select: { id: true, email: true, name: true, role: true, createdAt: true },
+        user: { select: { id: true, email: true, name: true, role: true, createdAt: true } },
+        assignments: {
+          include: {
+            client: {
+              select: {
+                id: true,
+                companyName: true,
+                user: { select: { name: true, email: true } },
+              },
+            },
+          },
+          orderBy: { assignedAt: "desc" },
+        },
+        handledRequests: {
+          include: {
+            service: { include: { act: true } },
+            client: { select: { name: true } },
+            acknowledgement: true,
+          },
+          orderBy: { updatedAt: "desc" },
         },
       },
     });
@@ -86,7 +102,6 @@ router.get("/:id", authenticate, requireAdmin, async (req: AuthRequest, res) => 
     if (!employee) {
       return res.status(404).json({ error: "Employee not found" });
     }
-
     return res.status(200).json(employee);
   } catch (error) {
     console.error("Get employee error:", error);
@@ -144,7 +159,6 @@ router.patch("/:id/reactivate", authenticate, requireAdmin, async (req: AuthRequ
     return res.status(500).json({ error: "Something went wrong" });
   }
 });
-
 router.patch("/:id/deactivate", authenticate, requireAdmin, async (req: AuthRequest, res) => {
   try {
     const id = req.params.id as string;
@@ -154,17 +168,21 @@ router.patch("/:id/deactivate", authenticate, requireAdmin, async (req: AuthRequ
       return res.status(404).json({ error: "Employee not found" });
     }
 
-    const deactivated = await prisma.employeeProfile.update({
-      where: { id },
-      data: { status: "INACTIVE" },
-      include: {
-        user: {
-          select: { id: true, email: true, name: true, role: true },
+    const [removed, deactivated] = await prisma.$transaction([
+      prisma.clientAssignment.deleteMany({ where: { employeeId: id } }),
+      prisma.employeeProfile.update({
+        where: { id },
+        data: { status: "INACTIVE" },
+        include: {
+          user: { select: { id: true, email: true, name: true, role: true } },
         },
-      },
-    });
+      }),
+    ]);
 
-    return res.status(200).json(deactivated);
+    return res.status(200).json({
+      ...deactivated,
+      unassignedClients: removed.count,
+    });
   } catch (error) {
     console.error("Deactivate employee error:", error);
     return res.status(500).json({ error: "Something went wrong" });

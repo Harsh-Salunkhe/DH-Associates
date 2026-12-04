@@ -29,6 +29,7 @@ model User {
   serviceRequests ServiceRequest[]
   employeeProfile EmployeeProfile?
   clientProfile   ClientProfile?
+  activities      ActivityLog[]
 }
 
 model EmployeeProfile {
@@ -84,9 +85,10 @@ model ServiceRequest {
   documents       Document[]
   acknowledgement Acknowledgement?
   handledById     String?
-  handledBy       EmployeeProfile? @relation(fields: [handledById], references: [id])
+  handledBy       EmployeeProfile? @relation(fields: [handledById], references: [id], onDelete: Restrict)
   createdAt       DateTime         @default(now())
   updatedAt       DateTime         @updatedAt
+  activities      ActivityLog[]
 }
 
 model Document {
@@ -137,4 +139,33 @@ model ClientAssignment {
   assignedAt DateTime        @default(now())
 
   @@id([clientId, employeeId])
+}
+
+enum ActivityAction {
+  CLIENT_CREATED
+  EMPLOYEE_CREATED
+  EMPLOYEE_DEACTIVATED
+  EMPLOYEE_REACTIVATED
+  EMPLOYEE_ASSIGNED
+  EMPLOYEE_UNASSIGNED
+  REQUEST_CREATED
+  DOCUMENT_UPLOADED
+  DOCUMENT_DOWNLOADED
+  STATUS_CHANGED
+  ACKNOWLEDGEMENT_UPLOADED
+  ACKNOWLEDGEMENT_REPLACED
+}
+
+model ActivityLog {
+  id               String          @id @default(cuid())
+  actorId          String
+  actor            User            @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  action           ActivityAction
+  serviceRequestId String?
+  serviceRequest   ServiceRequest? @relation(fields: [serviceRequestId], references: [id], onDelete: SetNull)
+  details          Json?
+  createdAt        DateTime        @default(now())
+
+  @@index([serviceRequestId])
+  @@index([actorId])
 }
