@@ -4,9 +4,14 @@ import { ActivityAction, Prisma } from "../../generated/prisma/client";
 export function logActivity(
   actorId: string,
   action: ActivityAction,
-  options: { serviceRequestId?: string; details?: Prisma.InputJsonValue } = {}
+  options: {
+    serviceRequestId?: string;
+    details?: Prisma.InputJsonValue;
+    db?: Prisma.TransactionClient;
+  } = {}
 ) {
-  return prisma.activityLog.create({
+  const db = options.db ?? prisma;
+  return db.activityLog.create({
     data: {
       actorId,
       action,

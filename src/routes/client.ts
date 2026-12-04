@@ -3,7 +3,7 @@ import bcrypt from "bcryptjs";
 import prisma from "../lib/prisma";
 import { Prisma } from "../../generated/prisma/client";
 import { authenticate, requireAdmin, AuthRequest } from "../middleware/auth";
-
+import { logActivity } from "../lib/activity";
 const router = Router();
 
 router.use(authenticate, requireAdmin);
@@ -34,25 +34,43 @@ router.post("/", async (req: AuthRequest, res) => {
 
     const passwordHash = await bcrypt.hash(password, 10);
 
-    const client = await prisma.user.create({
-      data: {
-        email,
-        name,
-        passwordHash,
-        role: "CLIENT",
-        clientProfile: {
-          create: {
-            companyName: companyName || null,
-            phone: phone || null,
-            assignments: {
-              create: ids.map((employeeId) => ({
-                employee: { connect: { id: employeeId } },
-              })),
+    const client = await prisma.$transaction(async (tx) => {
+      const created = await tx.user.create({
+        data: {
+          email,
+          name,
+          passwordHash,
+          role: "CLIENT",
+          clientProfile: {
+            create: {
+              companyName: companyName || null,
+              phone: phone || null,
+              assignments: {
+                create: ids.map((employeeId) => ({
+                  employee: { connect: { id: employeeId } },
+                })),
+              },
             },
           },
         },
-      },
-      include: { clientProfile: { include: { assignments: true } } },
+        include: { clientProfile: { include: { assignments: true } } },
+      });
+
+      const clientProfileId = created.clientProfile!.id;
+
+      await logActivity(req.user!.userId, "CLIENT_CREATED", {
+        db: tx,
+        details: { clientProfileId, name: created.name, email: created.email },
+      });
+
+      for (const employeeId of ids) {
+        await logActivity(req.user!.userId, "EMPLOYEE_ASSIGNED", {
+          db: tx,
+          details: { clientProfileId, employeeId },
+        });
+      }
+
+      return created;
     });
 
     return res.status(201).json({
@@ -150,9 +168,12 @@ router.post("/:id/assignments", async (req: AuthRequest, res) => {
       return res.status(400).json({ error: "Employee not found or inactive" });
     }
 
-    const assignment = await prisma.clientAssignment.create({
-      data: { clientId, employeeId },
-    });
+    const [assignment] = await prisma.$transaction([
+      prisma.clientAssignment.create({ data: { clientId, employeeId } }),
+      logActivity(req.user!.userId, "EMPLOYEE_ASSIGNED", {
+        details: { clientProfileId: clientId, employeeId },
+      }),
+    ]);
     return res.status(201).json(assignment);
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
@@ -168,9 +189,14 @@ router.delete("/:id/assignments/:employeeId", async (req: AuthRequest, res) => {
     const clientId = req.params.id as string;
     const employeeId = req.params.employeeId as string;
 
-    await prisma.clientAssignment.delete({
-      where: { clientId_employeeId: { clientId, employeeId } },
-    });
+    await prisma.$transaction([
+      prisma.clientAssignment.delete({
+        where: { clientId_employeeId: { clientId, employeeId } },
+      }),
+      logActivity(req.user!.userId, "EMPLOYEE_UNASSIGNED", {
+        details: { clientProfileId: clientId, employeeId },
+      }),
+    ]);
     return res.status(200).json({ message: "Employee unassigned" });
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
