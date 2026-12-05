@@ -1,7 +1,8 @@
 import { Router } from "express";
 import prisma from "../lib/prisma";
 import { authenticate, requireAdmin, AuthRequest } from "../middleware/auth";
-
+import { logActivity } from "../lib/activity";
+import bcrypt from "bcryptjs";
 const router = Router();
 
 router.get("/", authenticate, requireAdmin, async (req: AuthRequest, res) => {
@@ -20,7 +21,7 @@ router.get("/", authenticate, requireAdmin, async (req: AuthRequest, res) => {
   }
 });
 
-import bcrypt from "bcryptjs";
+
 router.post("/", authenticate, requireAdmin, async (req: AuthRequest, res) => {
   try {
     const { email, password, name, phone, designation, department } = req.body;
@@ -36,23 +37,34 @@ router.post("/", authenticate, requireAdmin, async (req: AuthRequest, res) => {
 
     const passwordHash = await bcrypt.hash(password, 10);
 
-    const employee = await prisma.user.create({
-      data: {
-        email,
-        name,
-        passwordHash,
-        role: "EMPLOYEE",
-        employeeProfile: {
-          create: {
-            phone: phone || null,
-            designation: designation || null,
-            department: department || null,
+    const employee = await prisma.$transaction(async (tx) => {
+      const created = await tx.user.create({
+        data: {
+          email,
+          name,
+          passwordHash,
+          role: "EMPLOYEE",
+          employeeProfile: {
+            create: {
+              phone: phone || null,
+              designation: designation || null,
+              department: department || null,
+            },
           },
         },
-      },
-      include: {
-        employeeProfile: true,
-      },
+        include: { employeeProfile: true },
+      });
+
+      await logActivity(req.user!.userId, "EMPLOYEE_CREATED", {
+        db: tx,
+        details: {
+          employeeProfileId: created.employeeProfile!.id,
+          name: created.name,
+          email: created.email,
+        },
+      });
+
+      return created;
     });
 
     return res.status(201).json({
@@ -144,14 +156,21 @@ router.patch("/:id/reactivate", authenticate, requireAdmin, async (req: AuthRequ
     if (!existing) {
       return res.status(404).json({ error: "Employee not found" });
     }
-
-    const reactivated = await prisma.employeeProfile.update({
-      where: { id },
-      data: { status: "ACTIVE" },
-      include: {
-        user: { select: { id: true, email: true, name: true, role: true } },
-      },
-    });
+    if (existing.status === "ACTIVE") {
+      return res.status(400).json({ error: "Employee is already active" });
+    }
+      const [reactivated] = await prisma.$transaction([
+      prisma.employeeProfile.update({
+        where: { id },
+        data: { status: "ACTIVE" },
+        include: {
+          user: { select: { id: true, email: true, name: true, role: true } },
+        },
+      }),
+      logActivity(req.user!.userId, "EMPLOYEE_REACTIVATED", {
+        details: { employeeProfileId: id },
+      }),
+    ]);
 
     return res.status(200).json(reactivated);
   } catch (error) {
@@ -167,6 +186,15 @@ router.patch("/:id/deactivate", authenticate, requireAdmin, async (req: AuthRequ
     if (!existing) {
       return res.status(404).json({ error: "Employee not found" });
     }
+    if (existing.status === "INACTIVE") {
+      return res.status(400).json({ error: "Employee is already inactive" });
+    }
+
+      const current = await prisma.clientAssignment.findMany({
+      where: { employeeId: id },
+      select: { clientId: true },
+    });
+    const unassignedClientIds = current.map((a) => a.clientId);
 
     const [removed, deactivated] = await prisma.$transaction([
       prisma.clientAssignment.deleteMany({ where: { employeeId: id } }),
@@ -176,6 +204,9 @@ router.patch("/:id/deactivate", authenticate, requireAdmin, async (req: AuthRequ
         include: {
           user: { select: { id: true, email: true, name: true, role: true } },
         },
+      }),
+      logActivity(req.user!.userId, "EMPLOYEE_DEACTIVATED", {
+        details: { employeeProfileId: id, unassignedClientIds },
       }),
     ]);
 
