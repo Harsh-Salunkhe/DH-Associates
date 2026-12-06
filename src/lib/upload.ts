@@ -23,7 +23,9 @@ export const upload = multer({
     if (allowed.includes(ext)) {
       cb(null, true);
     } else {
-      cb(new Error("Only PDF, JPG, and PNG files are allowed"));
+      const err = new Error("Only PDF, JPG, and PNG files are allowed");
+      (err as any).status = 400;
+      cb(err);
     }
   },
 });
