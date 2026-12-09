@@ -50,13 +50,18 @@ function clientOrStaff(req: AuthRequest, res: Response, next: NextFunction) {
   return requireStaff(req, res, next);
 }
 
+function accessScope(req: AuthRequest, id: string): Prisma.ServiceRequestWhereInput {
+  return req.user!.role === "CLIENT"
+    ? { id, clientId: req.user!.userId }
+    : { id, ...staffScope(req) };
+}
 const requestDetails = {
   service: { include: { act: true } },
   documents: true,
   acknowledgement: true,
 } satisfies Prisma.ServiceRequestInclude;
 
-router.get("/services", authenticate, async (req: AuthRequest, res) => {
+router.get("/services", authenticate, requireStaff, async (req: AuthRequest, res) => {
   try {
     const acts = await prisma.act.findMany({
       where: { isActive: true, services: { some: { isActive: true } } },
@@ -86,46 +91,6 @@ router.get("/mine", authenticate, requireClient, async (req: AuthRequest, res) =
     return res.status(200).json(requests);
   } catch (error) {
     console.error("List my requests error:", error);
-    return res.status(500).json({ error: "Something went wrong" });
-  }
-});
-
-router.post("/", authenticate, requireClient, async (req: AuthRequest, res) => {
-  try {
-    const { serviceIds, notes } = req.body;
-    const ids: string[] = Array.isArray(serviceIds) ? [...new Set<string>(serviceIds)] : [];
-
-    if (ids.length === 0) {
-      return res.status(400).json({ error: "Select at least one service" });
-    }
-
-    const validCount = await prisma.service.count({
-      where: { id: { in: ids }, isActive: true, act: { isActive: true } },
-    });
-    if (validCount !== ids.length) {
-      return res.status(400).json({ error: "One or more selected services are invalid" });
-    }
-
-    const created = await prisma.$transaction(async (tx) => {
-      const results = [];
-      for (const serviceId of ids) {
-        const request = await tx.serviceRequest.create({
-          data: { clientId: req.user!.userId, serviceId, notes: notes || null },
-          include: requestDetails,
-        });
-        await logActivity(req.user!.userId, "REQUEST_CREATED", {
-          db: tx,
-          serviceRequestId: request.id,
-          details: { serviceId },
-        });
-        results.push(request);
-      }
-      return results;
-    });
-
-    return res.status(201).json(created);
-  } catch (error) {
-    console.error("Create service request error:", error);
     return res.status(500).json({ error: "Something went wrong" });
   }
 });
@@ -353,4 +318,58 @@ router.get("/:id/acknowledgement/download", authenticate, clientOrStaff, async (
   }
 });
 
+router.get("/:id/messages", authenticate, clientOrStaff, async (req: AuthRequest, res) => {
+  try {
+    const id = req.params.id as string;
+
+    const sr = await prisma.serviceRequest.findFirst({
+      where: accessScope(req, id),
+      select: { id: true },
+    });
+    if (!sr) {
+      return res.status(404).json({ error: "Service request not found" });
+    }
+
+    const messages = await prisma.message.findMany({
+      where: { serviceRequestId: id },
+      include: { sender: { select: { id: true, name: true, role: true } } },
+      orderBy: { createdAt: "asc" },
+    });
+    return res.status(200).json(messages);
+  } catch (error) {
+    console.error("List messages error:", error);
+    return res.status(500).json({ error: "Something went wrong" });
+  }
+});
+
+router.post("/:id/messages", authenticate, clientOrStaff, async (req: AuthRequest, res) => {
+  try {
+    const id = req.params.id as string;
+    const body = typeof req.body.body === "string" ? req.body.body.trim() : "";
+
+    if (!body) {
+      return res.status(400).json({ error: "Message cannot be empty" });
+    }
+    if (body.length > 2000) {
+      return res.status(400).json({ error: "Message is too long (max 2000 characters)" });
+    }
+
+    const sr = await prisma.serviceRequest.findFirst({
+      where: accessScope(req, id),
+      select: { id: true },
+    });
+    if (!sr) {
+      return res.status(404).json({ error: "Service request not found" });
+    }
+
+    const message = await prisma.message.create({
+      data: { serviceRequestId: id, senderId: req.user!.userId, body },
+      include: { sender: { select: { id: true, name: true, role: true } } },
+    });
+    return res.status(201).json(message);
+  } catch (error) {
+    console.error("Send message error:", error);
+    return res.status(500).json({ error: "Something went wrong" });
+  }
+});
 export default router;

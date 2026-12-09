@@ -207,4 +207,58 @@ router.delete("/:id/assignments/:employeeId", async (req: AuthRequest, res) => {
   }
 });
 
+router.post("/:id/requests", async (req: AuthRequest, res) => {
+  try {
+    const clientProfileId = req.params.id as string;
+    const { serviceIds, notes } = req.body;
+    const ids: string[] = Array.isArray(serviceIds) ? [...new Set<string>(serviceIds)] : [];
+
+    if (ids.length === 0) {
+      return res.status(400).json({ error: "Select at least one service" });
+    }
+
+    const client = await prisma.clientProfile.findUnique({ where: { id: clientProfileId } });
+    if (!client) {
+      return res.status(404).json({ error: "Client not found" });
+    }
+
+    const validCount = await prisma.service.count({
+      where: { id: { in: ids }, isActive: true, act: { isActive: true } },
+    });
+    if (validCount !== ids.length) {
+      return res.status(400).json({ error: "One or more selected services are invalid" });
+    }
+
+    const alreadyOpen = await prisma.serviceRequest.count({
+      where: { clientId: client.userId, serviceId: { in: ids }, status: { not: "COMPLETED" } },
+    });
+    if (alreadyOpen > 0) {
+      return res.status(409).json({
+        error: "This client already has an open request for one or more of these services",
+      });
+    }
+
+    const created = await prisma.$transaction(async (tx) => {
+      const results = [];
+      for (const serviceId of ids) {
+        const request = await tx.serviceRequest.create({
+          data: { clientId: client.userId, serviceId, notes: notes || null },
+          include: { service: { include: { act: true } } },
+        });
+        await logActivity(req.user!.userId, "REQUEST_CREATED", {
+          db: tx,
+          serviceRequestId: request.id,
+          details: { serviceId, clientProfileId },
+        });
+        results.push(request);
+      }
+      return results;
+    });
+
+    return res.status(201).json(created);
+  } catch (error) {
+    console.error("Create requests for client error:", error);
+    return res.status(500).json({ error: "Something went wrong" });
+  }
+});
 export default router;
