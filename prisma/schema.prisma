@@ -30,6 +30,7 @@ model User {
   employeeProfile EmployeeProfile?
   clientProfile   ClientProfile?
   activities      ActivityLog[]
+  messages        Message[]
 }
 
 model EmployeeProfile {
@@ -89,6 +90,9 @@ model ServiceRequest {
   createdAt       DateTime         @default(now())
   updatedAt       DateTime         @updatedAt
   activities      ActivityLog[]
+  messages        Message[]
+
+  @@index([clientId])
 }
 
 model Document {
@@ -168,4 +172,16 @@ model ActivityLog {
 
   @@index([serviceRequestId])
   @@index([actorId])
+}
+
+model Message {
+  id               String         @id @default(cuid())
+  serviceRequestId String
+  serviceRequest   ServiceRequest @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
+  senderId         String
+  sender           User           @relation(fields: [senderId], references: [id], onDelete: Restrict)
+  body             String
+  createdAt        DateTime       @default(now())
+
+  @@index([serviceRequestId])
 }
