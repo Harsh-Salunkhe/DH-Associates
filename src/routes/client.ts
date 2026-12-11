@@ -4,6 +4,7 @@ import prisma from "../lib/prisma";
 import { Prisma } from "../../generated/prisma/client";
 import { authenticate, requireAdmin, AuthRequest } from "../middleware/auth";
 import { logActivity } from "../lib/activity";
+import { parseDateOnly } from "../lib/dates";
 const router = Router();
 
 router.use(authenticate, requireAdmin);
@@ -210,11 +211,15 @@ router.delete("/:id/assignments/:employeeId", async (req: AuthRequest, res) => {
 router.post("/:id/requests", async (req: AuthRequest, res) => {
   try {
     const clientProfileId = req.params.id as string;
-    const { serviceIds, notes } = req.body;
+    const { serviceIds, notes, dueDate } = req.body;
     const ids: string[] = Array.isArray(serviceIds) ? [...new Set<string>(serviceIds)] : [];
 
     if (ids.length === 0) {
       return res.status(400).json({ error: "Select at least one service" });
+    }
+        const due = parseDateOnly(dueDate);
+    if (dueDate && !due) {
+      return res.status(400).json({ error: "Due date must be a valid date (YYYY-MM-DD)" });
     }
 
     const client = await prisma.clientProfile.findUnique({ where: { id: clientProfileId } });
@@ -242,7 +247,7 @@ router.post("/:id/requests", async (req: AuthRequest, res) => {
       const results = [];
       for (const serviceId of ids) {
         const request = await tx.serviceRequest.create({
-          data: { clientId: client.userId, serviceId, notes: notes || null },
+          data: { clientId: client.userId, serviceId, notes: notes || null, dueDate: due },
           include: { service: { include: { act: true } } },
         });
         await logActivity(req.user!.userId, "REQUEST_CREATED", {

@@ -19,18 +19,19 @@ enum Role {
 }
 
 model User {
-  id              String           @id @default(cuid())
-  email           String           @unique
-  passwordHash    String
-  name            String
-  role            Role             @default(EMPLOYEE)
-  createdAt       DateTime         @default(now())
-  updatedAt       DateTime         @updatedAt
-  serviceRequests ServiceRequest[]
-  employeeProfile EmployeeProfile?
-  clientProfile   ClientProfile?
-  activities      ActivityLog[]
-  messages        Message[]
+  id                String             @id @default(cuid())
+  email             String             @unique
+  passwordHash      String
+  name              String
+  role              Role               @default(EMPLOYEE)
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  serviceRequests   ServiceRequest[]
+  employeeProfile   EmployeeProfile?
+  clientProfile     ClientProfile?
+  activities        ActivityLog[]
+  messages          Message[]
+  recurringServices RecurringService[]
 }
 
 model EmployeeProfile {
@@ -83,17 +84,21 @@ model ServiceRequest {
   notes     String? // client's description of what they need
   status    RequestStatus @default(PENDING)
 
-  documents       Document[]
-  acknowledgement Acknowledgement?
-  handledById     String?
-  handledBy       EmployeeProfile? @relation(fields: [handledById], references: [id], onDelete: Restrict)
-  createdAt       DateTime         @default(now())
-  updatedAt       DateTime         @updatedAt
-  activities      ActivityLog[]
-  messages        Message[]
-  dueDate         DateTime?        @db.Date
-  completedAt     DateTime?
+  documents          Document[]
+  acknowledgement    Acknowledgement?
+  handledById        String?
+  handledBy          EmployeeProfile?  @relation(fields: [handledById], references: [id], onDelete: Restrict)
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+  activities         ActivityLog[]
+  messages           Message[]
+  dueDate            DateTime?         @db.Date
+  completedAt        DateTime?
+  recurringServiceId String?
+  recurringService   RecurringService? @relation(fields: [recurringServiceId], references: [id], onDelete: SetNull)
+  periodStart        DateTime?         @db.Date
 
+  @@unique([recurringServiceId, periodStart])
   @@index([clientId])
 }
 
@@ -127,12 +132,13 @@ model Act {
 }
 
 model Service {
-  id       String           @id @default(cuid())
-  name     String
-  actId    String
-  act      Act              @relation(fields: [actId], references: [id])
-  isActive Boolean          @default(true)
-  requests ServiceRequest[]
+  id                String             @id @default(cuid())
+  name              String
+  actId             String
+  act               Act                @relation(fields: [actId], references: [id])
+  isActive          Boolean            @default(true)
+  requests          ServiceRequest[]
+  recurringServices RecurringService[]
 
   @@unique([actId, name])
 }
@@ -161,6 +167,8 @@ enum ActivityAction {
   ACKNOWLEDGEMENT_UPLOADED
   ACKNOWLEDGEMENT_REPLACED
   DUE_DATE_CHANGED
+  RECURRING_STARTED
+  RECURRING_STOPPED
 }
 
 model ActivityLog {
@@ -187,4 +195,26 @@ model Message {
   createdAt        DateTime       @default(now())
 
   @@index([serviceRequestId])
+}
+
+enum Frequency {
+  MONTHLY
+  QUARTERLY
+  YEARLY
+}
+
+model RecurringService {
+  id        String           @id @default(cuid())
+  clientId  String
+  client    User             @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  serviceId String
+  service   Service          @relation(fields: [serviceId], references: [id])
+  frequency Frequency
+  startDate DateTime         @db.Date
+  dueDay    Int
+  notes     String?
+  isActive  Boolean          @default(true)
+  stoppedAt DateTime?
+  createdAt DateTime         @default(now())
+  requests  ServiceRequest[]
 }

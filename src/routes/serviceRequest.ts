@@ -2,9 +2,11 @@ import { Router, Response, NextFunction } from "express";
 import path from "path";
 import prisma from "../lib/prisma";
 import { Prisma } from "../../generated/prisma/client";
-import { authenticate, requireClient, requireStaff, AuthRequest } from "../middleware/auth";
+import { authenticate, requireAdmin, requireClient, requireStaff, AuthRequest } from "../middleware/auth";
+import { parseDateOnly } from "../lib/dates";
 import { upload } from "../lib/upload";
 import { logActivity } from "../lib/activity";
+
 
 const router = Router();
 
@@ -271,6 +273,7 @@ router.post(
           data: {
             status: "COMPLETED",
             ...(req.employeeProfileId ? { handledById: req.employeeProfileId } : {}),
+            ...(sr.status !== "COMPLETED" ? { completedAt: new Date() } : {}),
           },
         }),
         logActivity(
@@ -369,6 +372,34 @@ router.post("/:id/messages", authenticate, clientOrStaff, async (req: AuthReques
     return res.status(201).json(message);
   } catch (error) {
     console.error("Send message error:", error);
+    return res.status(500).json({ error: "Something went wrong" });
+  }
+});
+
+router.patch("/:id/due-date", authenticate, requireAdmin, loadStaffRequest, async (req: AuthRequest, res) => {
+  try {
+    const sr = res.locals.serviceRequest;
+    const { dueDate } = req.body;
+
+    const due = dueDate === null ? null : parseDateOnly(dueDate);
+    if (dueDate !== null && !due) {
+      return res.status(400).json({ error: "Due date must be YYYY-MM-DD, or null to remove it" });
+    }
+
+    const [updated] = await prisma.$transaction([
+      prisma.serviceRequest.update({ where: { id: sr.id }, data: { dueDate: due } }),
+      logActivity(req.user!.userId, "DUE_DATE_CHANGED", {
+        serviceRequestId: sr.id,
+        details: {
+          from: sr.dueDate ? sr.dueDate.toISOString().slice(0, 10) : null,
+          to: dueDate,
+        },
+      }),
+    ]);
+
+    return res.status(200).json(updated);
+  } catch (error) {
+    console.error("Change due date error:", error);
     return res.status(500).json({ error: "Something went wrong" });
   }
 });
