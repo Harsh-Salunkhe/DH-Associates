@@ -4,6 +4,7 @@ import prisma from "../lib/prisma";
 import { Prisma } from "../../generated/prisma/client";
 import { authenticate, requireAdmin, AuthRequest } from "../middleware/auth";
 import { logActivity } from "../lib/activity";
+import { generateRecurringTasks } from "../lib/recurring";
 import { parseDateOnly } from "../lib/dates";
 const router = Router();
 
@@ -128,6 +129,10 @@ router.get("/:id", async (req: AuthRequest, res) => {
                 acknowledgement: true,
                 handledBy: { select: { id: true, user: { select: { name: true } } } },
               },
+            recurringServices: {
+              include: { service: { include: { act: true } } },
+              orderBy: { createdAt: "desc" },
+            },
               orderBy: { createdAt: "desc" },
             },
           },
@@ -263,6 +268,105 @@ router.post("/:id/requests", async (req: AuthRequest, res) => {
     return res.status(201).json(created);
   } catch (error) {
     console.error("Create requests for client error:", error);
+    return res.status(500).json({ error: "Something went wrong" });
+  }
+});
+const FREQUENCIES = ["MONTHLY", "QUARTERLY", "YEARLY"];
+
+router.post("/:id/recurring", async (req: AuthRequest, res) => {
+  try {
+    const clientProfileId = req.params.id as string;
+    const { serviceId, frequency, startMonth, dueDay, notes } = req.body;
+
+    if (!serviceId || !FREQUENCIES.includes(frequency)) {
+      return res.status(400).json({ error: "A service and a valid frequency are required" });
+    }
+    if (typeof startMonth !== "string" || !/^\d{4}-(0[1-9]|1[0-2])$/.test(startMonth)) {
+      return res.status(400).json({ error: "Start month must be in YYYY-MM format" });
+    }
+    const day = Number(dueDay);
+    if (!Number.isInteger(day) || day < 1 || day > 31) {
+      return res.status(400).json({ error: "Due day must be a whole number from 1 to 31" });
+    }
+
+    const client = await prisma.clientProfile.findUnique({ where: { id: clientProfileId } });
+    if (!client) {
+      return res.status(404).json({ error: "Client not found" });
+    }
+
+    const service = await prisma.service.findFirst({
+      where: { id: serviceId, isActive: true, act: { isActive: true } },
+    });
+    if (!service) {
+      return res.status(400).json({ error: "Service not found or inactive" });
+    }
+
+    const existing = await prisma.recurringService.findFirst({
+      where: { clientId: client.userId, serviceId, isActive: true },
+    });
+    if (existing) {
+      return res.status(409).json({ error: "This service is already recurring for this client" });
+    }
+
+    const plan = await prisma.$transaction(async (tx) => {
+      const created = await tx.recurringService.create({
+        data: {
+          clientId: client.userId,
+          serviceId,
+          frequency,
+          startDate: new Date(`${startMonth}-01T00:00:00.000Z`),
+          dueDay: day,
+          notes: notes || null,
+        },
+      });
+      await logActivity(req.user!.userId, "RECURRING_STARTED", {
+        db: tx,
+        details: { recurringServiceId: created.id, clientProfileId, serviceId, frequency, startMonth, dueDay: day },
+      });
+      return created;
+    });
+
+    await generateRecurringTasks();
+
+    return res.status(201).json(plan);
+  } catch (error) {
+    console.error("Start recurring error:", error);
+    return res.status(500).json({ error: "Something went wrong" });
+  }
+});
+router.patch("/:id/recurring/:planId/stop", async (req: AuthRequest, res) => {
+  try {
+    const clientProfileId = req.params.id as string;
+    const planId = req.params.planId as string;
+
+    const client = await prisma.clientProfile.findUnique({ where: { id: clientProfileId } });
+    if (!client) {
+      return res.status(404).json({ error: "Client not found" });
+    }
+
+    const plan = await prisma.recurringService.findFirst({
+      where: { id: planId, clientId: client.userId },
+    });
+    if (!plan) {
+      return res.status(404).json({ error: "Recurring service not found" });
+    }
+    if (!plan.isActive) {
+      return res.status(400).json({ error: "This recurring service is already stopped" });
+    }
+
+    const [stopped] = await prisma.$transaction([
+      prisma.recurringService.update({
+        where: { id: planId },
+        data: { isActive: false, stoppedAt: new Date() },
+      }),
+      logActivity(req.user!.userId, "RECURRING_STOPPED", {
+        details: { recurringServiceId: planId, clientProfileId },
+      }),
+    ]);
+
+    return res.status(200).json(stopped);
+  } catch (error) {
+    console.error("Stop recurring error:", error);
     return res.status(500).json({ error: "Something went wrong" });
   }
 });
