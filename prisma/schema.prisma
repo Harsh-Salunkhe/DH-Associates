@@ -91,6 +91,8 @@ model ServiceRequest {
   updatedAt       DateTime         @updatedAt
   activities      ActivityLog[]
   messages        Message[]
+  dueDate         DateTime?        @db.Date
+  completedAt     DateTime?
 
   @@index([clientId])
 }
@@ -158,6 +160,7 @@ enum ActivityAction {
   STATUS_CHANGED
   ACKNOWLEDGEMENT_UPLOADED
   ACKNOWLEDGEMENT_REPLACED
+  DUE_DATE_CHANGED
 }
 
 model ActivityLog {
