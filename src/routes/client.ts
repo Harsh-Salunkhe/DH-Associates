@@ -129,10 +129,10 @@ router.get("/:id", async (req: AuthRequest, res) => {
                 acknowledgement: true,
                 handledBy: { select: { id: true, user: { select: { name: true } } } },
               },
-            recurringServices: {
-              include: { service: { include: { act: true } } },
               orderBy: { createdAt: "desc" },
             },
+            recurringServices: {
+              include: { service: { include: { act: true } } },
               orderBy: { createdAt: "desc" },
             },
           },
