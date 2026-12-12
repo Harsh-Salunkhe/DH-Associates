@@ -8,32 +8,75 @@ const router = Router();
 
 type Ranges = NonNullable<ReturnType<typeof monthRanges>>;
 
-function monthFilter(r: Ranges): Prisma.ServiceRequestWhereInput {
+// "?month=2026-12" → that month; "?month=all" → all time; nothing → this month
+function readMonth(req: AuthRequest) {
+  const month = typeof req.query.month === "string" ? req.query.month : currentMonthIST();
+  if (month === "all") return { month, ranges: null, valid: true };
+  const ranges = monthRanges(month);
+  return { month, ranges, valid: ranges !== null };
+}
+
+function monthFilter(r: Ranges | null): Prisma.ServiceRequestWhereInput {
+  if (!r) return {};
   return {
     OR: [
       { completedAt: { gte: r.instantStart, lt: r.instantEnd } },
-      { status: { not: "COMPLETED" }, dueDate: { lt: r.dateEnd } },
-      { status: { not: "COMPLETED" }, periodStart: { gte: r.dateStart, lt: r.dateEnd } },
+      { dueDate: { gte: r.dateStart, lt: r.dateEnd } },
+      { periodStart: { gte: r.dateStart, lt: r.dateEnd } },
     ],
   };
 }
 
-function summarize(requests: any[]) {
-  const today = istDay(new Date());
-  let onTime = 0, late = 0, noDeadline = 0, pending = 0, overdue = 0;
-
-  for (const r of requests) {
-    if (r.status === "COMPLETED") {
-      if (!r.dueDate) noDeadline++;
-      else if (istDay(r.completedAt) <= dateDay(r.dueDate)) onTime++;
-      else late++;
-    } else {
-      pending++;
-      if (r.dueDate && dateDay(r.dueDate) < today) overdue++;
-    }
+function employeeFilter(employeeProfileId: string, r: Ranges | null): Prisma.ServiceRequestWhereInput {
+  const assigned = { clientProfile: { assignments: { some: { employeeId: employeeProfileId } } } };
+  if (!r) {
+    return {
+      OR: [
+        { handledById: employeeProfileId, status: "COMPLETED" },
+        { status: { not: "COMPLETED" }, client: assigned },
+      ],
+    };
   }
+  return {
+    OR: [
+      { handledById: employeeProfileId, completedAt: { gte: r.instantStart, lt: r.instantEnd } },
+      {
+        status: { not: "COMPLETED" },
+        client: assigned,
+        OR: [
+          { dueDate: { gte: r.dateStart, lt: r.dateEnd } },
+          { periodStart: { gte: r.dateStart, lt: r.dateEnd } },
+        ],
+      },
+    ],
+  };
+}
 
+function classify(r: any) {
+  if (r.status === "COMPLETED") {
+    if (!r.dueDate) return { bucket: "noDeadline", overdue: false };
+    const onTime = istDay(r.completedAt) <= dateDay(r.dueDate);
+    return { bucket: onTime ? "onTime" : "late", overdue: false };
+  }
+  const overdue = !!r.dueDate && dateDay(r.dueDate) < istDay(new Date());
+  return { bucket: "pending", overdue };
+}
+
+function summarize(requests: any[]) {
+  let onTime = 0, late = 0, noDeadline = 0, pending = 0, overdue = 0;
+  for (const r of requests) {
+    const c = classify(r);
+    if (c.bucket === "onTime") onTime++;
+    else if (c.bucket === "late") late++;
+    else if (c.bucket === "noDeadline") noDeadline++;
+    else pending++;
+    if (c.overdue) overdue++;
+  }
   return { completed: onTime + late + noDeadline, onTime, late, noDeadline, pending, overdue };
+}
+
+function withBuckets(requests: any[]) {
+  return requests.map((r) => ({ ...r, ...classify(r) }));
 }
 
 const reportInclude = {
@@ -43,59 +86,38 @@ const reportInclude = {
   acknowledgement: true,
 } satisfies Prisma.ServiceRequestInclude;
 
-function readMonth(req: AuthRequest) {
-  const month = typeof req.query.month === "string" ? req.query.month : currentMonthIST();
-  return { month, ranges: monthRanges(month) };
-}
-
-// CLIENT: my month
+// CLIENT: my report
 router.get("/monthly/mine", authenticate, requireClient, async (req: AuthRequest, res) => {
   try {
-    const { month, ranges } = readMonth(req);
-    if (!ranges) return res.status(400).json({ error: "Month must be YYYY-MM" });
+    const { month, ranges, valid } = readMonth(req);
+    if (!valid) return res.status(400).json({ error: "Month must be YYYY-MM or 'all'" });
 
     const requests = await prisma.serviceRequest.findMany({
       where: { clientId: req.user!.userId, ...monthFilter(ranges) },
       include: reportInclude,
       orderBy: { dueDate: "asc" },
     });
-    return res.json({ month, summary: summarize(requests), requests });
+    return res.json({ month, summary: summarize(requests), requests: withBuckets(requests) });
   } catch (error) {
-    console.error("Client monthly report error:", error);
+    console.error("Client report error:", error);
     return res.status(500).json({ error: "Something went wrong" });
   }
 });
 
-// EMPLOYEE: my month
-function employeeFilter(employeeProfileId: string, ranges: Ranges): Prisma.ServiceRequestWhereInput {
-  return {
-    OR: [
-      { handledById: employeeProfileId, completedAt: { gte: ranges.instantStart, lt: ranges.instantEnd } },
-      {
-        status: { not: "COMPLETED" },
-        client: { clientProfile: { assignments: { some: { employeeId: employeeProfileId } } } },
-        OR: [
-          { dueDate: { lt: ranges.dateEnd } },
-          { periodStart: { gte: ranges.dateStart, lt: ranges.dateEnd } },
-        ],
-      },
-    ],
-  };
-}
-
+// EMPLOYEE: my report
 router.get("/monthly/me", authenticate, requireEmployee, async (req: AuthRequest, res) => {
   try {
-    const { month, ranges } = readMonth(req);
-    if (!ranges) return res.status(400).json({ error: "Month must be YYYY-MM" });
+    const { month, ranges, valid } = readMonth(req);
+    if (!valid) return res.status(400).json({ error: "Month must be YYYY-MM or 'all'" });
 
     const requests = await prisma.serviceRequest.findMany({
       where: employeeFilter(req.employeeProfileId!, ranges),
       include: reportInclude,
       orderBy: { dueDate: "asc" },
     });
-    return res.json({ month, summary: summarize(requests), requests });
+    return res.json({ month, summary: summarize(requests), requests: withBuckets(requests) });
   } catch (error) {
-    console.error("Employee monthly report error:", error);
+    console.error("Employee report error:", error);
     return res.status(500).json({ error: "Something went wrong" });
   }
 });
@@ -103,8 +125,8 @@ router.get("/monthly/me", authenticate, requireEmployee, async (req: AuthRequest
 // ADMIN: every employee + firm totals
 router.get("/monthly/team", authenticate, requireAdmin, async (req: AuthRequest, res) => {
   try {
-    const { month, ranges } = readMonth(req);
-    if (!ranges) return res.status(400).json({ error: "Month must be YYYY-MM" });
+    const { month, ranges, valid } = readMonth(req);
+    if (!valid) return res.status(400).json({ error: "Month must be YYYY-MM or 'all'" });
 
     const employees = await prisma.employeeProfile.findMany({
       include: { user: { select: { name: true } } },
@@ -128,7 +150,62 @@ router.get("/monthly/team", authenticate, requireAdmin, async (req: AuthRequest,
 
     return res.json({ month, totals: summarize(all), employees: rows });
   } catch (error) {
-    console.error("Team monthly report error:", error);
+    console.error("Team report error:", error);
+    return res.status(500).json({ error: "Something went wrong" });
+  }
+});
+
+// ADMIN: one employee's report
+router.get("/monthly/employee/:id", authenticate, requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const { month, ranges, valid } = readMonth(req);
+    if (!valid) return res.status(400).json({ error: "Month must be YYYY-MM or 'all'" });
+
+    const id = req.params.id as string;
+    const emp = await prisma.employeeProfile.findUnique({
+      where: { id },
+      include: { user: { select: { name: true } } },
+    });
+    if (!emp) return res.status(404).json({ error: "Employee not found" });
+
+    const requests = await prisma.serviceRequest.findMany({
+      where: employeeFilter(id, ranges),
+      include: reportInclude,
+      orderBy: { dueDate: "asc" },
+    });
+    return res.json({ month, title: emp.user.name, summary: summarize(requests), requests: withBuckets(requests) });
+  } catch (error) {
+    console.error("Admin employee report error:", error);
+    return res.status(500).json({ error: "Something went wrong" });
+  }
+});
+
+// ADMIN: one client's report
+router.get("/monthly/client/:id", authenticate, requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const { month, ranges, valid } = readMonth(req);
+    if (!valid) return res.status(400).json({ error: "Month must be YYYY-MM or 'all'" });
+
+    const id = req.params.id as string;
+    const client = await prisma.clientProfile.findUnique({
+      where: { id },
+      include: { user: { select: { name: true } } },
+    });
+    if (!client) return res.status(404).json({ error: "Client not found" });
+
+    const requests = await prisma.serviceRequest.findMany({
+      where: { clientId: client.userId, ...monthFilter(ranges) },
+      include: reportInclude,
+      orderBy: { dueDate: "asc" },
+    });
+    return res.json({
+      month,
+      title: client.companyName || client.user.name,
+      summary: summarize(requests),
+      requests: withBuckets(requests),
+    });
+  } catch (error) {
+    console.error("Admin client report error:", error);
     return res.status(500).json({ error: "Something went wrong" });
   }
 });
